@@ -4,14 +4,21 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
-import androidx.compose.foundation.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.*
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,294 +26,917 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mypurse.vault.UiMessage
 import com.mypurse.vault.VaultViewModel
-import com.mypurse.vault.data.*
+import com.mypurse.vault.data.VaultRepository
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.absoluteValue
 import kotlin.math.sin
-import kotlin.math.PI
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-
-val Purple = Color(0xFF7052F3)
-val Ink = Color(0xFF283147)
-val Pale = Color(0xFFF8F9FF)
-val palettes = listOf(
-    listOf(Color(0xFF05BAF5),Color(0xFF078EAB),Color(0xFF77F8C8)),
-    listOf(Color(0xFFC591FA),Color(0xFF6544E7),Color(0xFF5BB9FF)),
-    listOf(Color(0xFFFFCA94),Color(0xFFFB8BAC),Color(0xFF94CFFF),Color(0xFFBF87ED))
-)
 
 @Composable
 fun PurseApp(vm: VaultViewModel, activity: FragmentActivity) {
-    val scheme = lightColorScheme(primary=Purple,background=Pale,surface=Color.White,onSurface=Ink,onBackground=Ink)
-    MaterialTheme(colorScheme=scheme) {
+    PurseTheme {
+        val colors = MaterialTheme.colorScheme
         val state by vm.state.collectAsStateWithLifecycle()
         var introDone by rememberSaveable { mutableStateOf(false) }
-        var pendingImport by remember { mutableStateOf<Uri?>(null) }
-        val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pendingImport=it }
-        val prefs = remember { VaultPreferences(activity) }
-        val lockEnabled by prefs.lockEnabled.collectAsStateWithLifecycle(false)
+        var pendingImportUri by rememberSaveable { mutableStateOf<String?>(null) }
+        var suppressLock by rememberSaveable { mutableStateOf(false) }
+        val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            pendingImportUri = uri?.toString()
+        }
+        val prefs = remember(activity) { VaultPreferences(activity) }
+        val lockEnabled by prefs.lockEnabled.collectAsStateWithLifecycle(initialValue = null)
+        val localVaultConsentAccepted by prefs.localVaultConsentAccepted.collectAsStateWithLifecycle(initialValue = null)
+        val consentScope = rememberCoroutineScope()
         var unlocked by rememberSaveable { mutableStateOf(false) }
-        val dashboardState=rememberSaveableStateHolder()
-        LockOnBackground(lockEnabled) { unlocked=false }
+        val dashboardState = rememberSaveableStateHolder()
+
+        BackHandler(enabled = localVaultConsentAccepted == false) {
+            activity.finish()
+        }
+
+        LockOnBackground(
+            enabled = lockEnabled == true,
+            suppressLock = suppressLock,
+            onClearSuppress = { suppressLock = false },
+            onLock = { unlocked = false }
+        )
+
+        val repo = vm.repository
         when {
-            !introDone -> IntroVideo { introDone=true }
-            state.fatal != null -> Box(Modifier.fillMaxSize().background(Pale).safeDrawingPadding(),contentAlignment=Alignment.Center) {
-                Column(Modifier.padding(32.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                    Icon(Icons.Rounded.Lock, "Vault unavailable", tint=Purple, modifier=Modifier.size(44.dp))
-                    Text("Vault unavailable",style=MaterialTheme.typography.headlineSmall)
-                    Text(state.fatal!!,Modifier.padding(top=12.dp))
-                }
-            }
-            !state.ready -> Box(Modifier.fillMaxSize().background(Pale),contentAlignment=Alignment.Center) { CircularProgressIndicator(color=Purple) }
-            lockEnabled && !unlocked -> UnlockScreen(activity) { unlocked=true }
+            localVaultConsentAccepted == null -> VaultSplashScreen()
+            localVaultConsentAccepted == false -> LocalVaultConsentScreen(
+                onAccept = {
+                    consentScope.launch { prefs.setLocalVaultConsentAccepted() }
+                },
+                onDecline = { activity.finish() }
+            )
+            !introDone -> IntroVideo { introDone = true }
+            state.fatal != null -> VaultFatalScreen(message = state.fatal.orEmpty())
+            lockEnabled == null || !state.ready || repo == null -> VaultSplashScreen()
+            lockEnabled == true && !unlocked -> UnlockScreen(activity = activity) { unlocked = true }
             else -> dashboardState.SaveableStateProvider("dashboard") {
-                Dashboard(vm,prefs,activity,pendingImport,{pendingImport=null},
-                    {importPicker.launch(arrayOf("application/pdf","image/jpeg","image/png","image/webp"))}) {unlocked=true}
+                Dashboard(
+                    vm = vm,
+                    repository = repo,
+                    prefs = prefs,
+                    activity = activity,
+                    pendingImport = pendingImportUri?.let(Uri::parse),
+                    onDismissImport = { pendingImportUri = null },
+                    onLaunchImport = {
+                        suppressLock = true
+                        importPicker.launch(
+                            arrayOf(
+                                "application/pdf",
+                                "image/jpeg",
+                                "image/png",
+                                "image/webp"
+                            )
+                        )
+                    },
+                    onSuppressLock = { suppressLock = true },
+                    onClearSuppressLock = { suppressLock = false },
+                    onAuthenticated = { unlocked = true }
+                )
             }
         }
     }
 }
 
 @Composable
-fun Dashboard(vm: VaultViewModel,prefs: VaultPreferences,activity: FragmentActivity,pendingImport: Uri?,onDismissImport: ()->Unit,onImport: ()->Unit,onAuthenticated: ()->Unit) {
+private fun VaultSplashScreen() {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .safeDrawingPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.primaryContainer,
+                modifier = Modifier.size(72.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = colors.onPrimaryContainer,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
+            CircularProgressIndicator(
+                color = colors.primary,
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 3.dp
+            )
+        }
+    }
+}
+
+@Composable
+private fun VaultFatalScreen(message: String) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .safeDrawingPadding()
+            .padding(28.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = colors.surfaceContainerLow,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Vault unavailable",
+                    tint = colors.error,
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(
+                    text = "Vault unavailable",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = message.ifBlank { "Cannot open the local vault." },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun Dashboard(
+    vm: VaultViewModel,
+    repository: VaultRepository,
+    prefs: VaultPreferences,
+    activity: FragmentActivity,
+    pendingImport: Uri?,
+    onDismissImport: () -> Unit,
+    onLaunchImport: () -> Unit,
+    onSuppressLock: () -> Unit,
+    onClearSuppressLock: () -> Unit,
+    onAuthenticated: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
     val state by vm.state.collectAsStateWithLifecycle()
+
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var favorites by rememberSaveable { mutableStateOf(false) }
-    var editorId by rememberSaveable { mutableStateOf<String?>(null) }
-    val editor=state.cards.find {it.id==editorId}
-    var addingCard by rememberSaveable { mutableStateOf(false) }
-    var cardDetails by remember { mutableStateOf<VaultCard?>(null) }
-    var documentDetails by remember { mutableStateOf<VaultDocument?>(null) }
-    var editingDocument by remember { mutableStateOf<VaultDocument?>(null) }
-    var deletingCard by remember { mutableStateOf<VaultCard?>(null) }
-    var deletingDocument by remember { mutableStateOf<VaultDocument?>(null) }
-    val cards = state.cards.filter { !favorites || it.favorite }
-    val docs = state.documents.filter { !favorites || it.favorite }
-    val pager = key(tab,favorites) {
-        rememberPagerState(pageCount={ if(tab==0) cards.size else docs.size })
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var cardKindFilter by rememberSaveable { mutableStateOf("ALL") }
+    var docCategoryFilter by rememberSaveable { mutableStateOf("ALL") }
+
+    var creatingCard by rememberSaveable { mutableStateOf(false) }
+    var editingCardId by rememberSaveable { mutableStateOf<String?>(null) }
+    var cardDetailsId by rememberSaveable { mutableStateOf<String?>(null) }
+    var documentDetailsId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingDocumentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingCardId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingDocumentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var activeUiMessage by remember { mutableStateOf<UiMessage?>(null) }
+
+    LaunchedEffect(state.uiMessage?.id) {
+        val message = state.uiMessage ?: return@LaunchedEffect
+        activeUiMessage = message
+        try {
+            snackbarHostState.showSnackbar(
+                message = message.text,
+                duration = SnackbarDuration.Short
+            )
+        } finally {
+            vm.dismissMessage(message.id)
+        }
     }
-    LaunchedEffect(tab,favorites) { if(pager.pageCount>0) pager.scrollToPage(0) }
-    LaunchedEffect(state.message) {if(state.message!=null) vm.dismissMessage()}
-    val add = {
+
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
+
+    val query = searchQuery.trim()
+    val cards = remember(state.cards, favoritesOnly, cardKindFilter, query) {
+        state.cards.filter { card ->
+            (!favoritesOnly || card.favorite) &&
+                (cardKindFilter == "ALL" || card.kind == cardKindFilter) &&
+                (query.isEmpty() ||
+                    card.title.contains(query, ignoreCase = true) ||
+                    card.bank.contains(query, ignoreCase = true) ||
+                    card.holder.contains(query, ignoreCase = true) ||
+                    card.network.contains(query, ignoreCase = true))
+        }
+    }
+    val docs = remember(state.documents, favoritesOnly, docCategoryFilter, query) {
+        state.documents.filter { doc ->
+            (!favoritesOnly || doc.favorite) &&
+                (docCategoryFilter == "ALL" || doc.category == docCategoryFilter) &&
+                (query.isEmpty() ||
+                    doc.title.contains(query, ignoreCase = true) ||
+                    doc.category.contains(query, ignoreCase = true) ||
+                    doc.originalName.contains(query, ignoreCase = true))
+        }
+    }
+
+    val total = if (tab == 0) cards.size else docs.size
+    val hasActiveFilter = if (tab == 0) {
+        favoritesOnly || cardKindFilter != "ALL" || query.isNotEmpty()
+    } else {
+        favoritesOnly || docCategoryFilter != "ALL" || query.isNotEmpty()
+    }
+
+    val filterKey = if (tab == 0) "$favoritesOnly|$cardKindFilter|$query" else "$favoritesOnly|$docCategoryFilter|$query"
+    val pager = key(tab, filterKey) {
+        rememberPagerState(pageCount = { total })
+    }
+    LaunchedEffect(tab, filterKey) {
+        if (pager.pageCount > 0) pager.scrollToPage(0)
+    }
+
+    val launchPrimaryAction = {
         vm.dismissMessage()
-        if(tab==0) { addingCard=true;editorId=null } else onImport()
+        if (tab == 0) {
+            creatingCard = true
+            editingCardId = null
+        } else {
+            onLaunchImport()
+        }
     }
-    Box(Modifier.fillMaxSize().background(Pale)) {
-        val branch by animateFloatAsState(if(tab==1) -1f else 1f,tween(450),label="Ribbon branch")
-        val phase=pager.currentPage+pager.currentPageOffsetFraction
-        Ribbon(phase,branch,tab==1,Modifier.fillMaxSize())
-        Column(Modifier.safeDrawingPadding().widthIn(max=760.dp).fillMaxSize().align(Alignment.TopCenter)) {
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val phase=pager.currentPage+pager.currentPageOffsetFraction
-                val viewportHeight=maxHeight
-                val cardWidth=(maxWidth*.744f).coerceAtMost(400.dp)
-                val cardHeight=maxOf(cardWidth*.63f,(208 * LocalDensity.current.fontScale.coerceIn(1f,1.8f)).dp.coerceAtMost(cardWidth*.90f))
-                val documentHeight=cardWidth*.57f
-                val itemHeight=if(tab==0) cardHeight+20.dp else documentHeight+26.dp
-                val total = if(tab==0) cards.size else docs.size
-                if(total==0) {
-                    Spacer(Modifier.fillMaxSize())
-                } else {
-                    VerticalPager(state=pager,pageSize=PageSize.Fixed(itemHeight),contentPadding=PaddingValues(vertical=((maxHeight-itemHeight)/2).coerceAtLeast(0.dp)),
-                        beyondViewportPageCount=1,pageSpacing=26.dp,modifier=Modifier.fillMaxSize().testTag("vault-carousel").semantics {stateDescription="${pager.currentPage+1} of $total"},key={ index ->
-                            if(tab==0) cards.getOrNull(index)?.id ?: "card-placeholder-$index"
-                            else docs.getOrNull(index)?.id ?: "document-placeholder-$index"
-                        }) { index ->
-                        val selectedCard=cards.getOrNull(index)
-                        val selectedDocument=docs.getOrNull(index)
-                        if((tab==0 && selectedCard==null) || (tab==1 && selectedDocument==null)) return@VerticalPager
-                        val offset = ((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(-1f,1f)
-                        Box(Modifier.fillMaxWidth().height(itemHeight),contentAlignment=Alignment.Center) {
-                            val motion=Modifier.graphicsLayer {
-                                scaleX=1f-offset.absoluteValue*.375f;scaleY=scaleX
-                                rotationZ=offset*13f
-                                val y=(.5f-offset*(itemHeight+26.dp).toPx()/viewportHeight.toPx()).coerceIn(0f,1f)
-                                val center=if(tab==0) .69f-.24f*sin(PI.toFloat()*y)+.012f*sin(phase*.5f)
-                                    else .38f+.24f*sin(PI.toFloat()*y)+.012f*sin(phase*.5f)
-                                translationX=(center-.5f)*size.width
-                                alpha=1f-offset.absoluteValue*.18f
+
+    val clearFilters = {
+        favoritesOnly = false
+        searchQuery = ""
+        cardKindFilter = "ALL"
+        docCategoryFilter = "ALL"
+    }
+
+    Scaffold(
+        containerColor = colors.background,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                val isError = activeUiMessage?.isError == true
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = if (isError) colors.errorContainer else colors.inverseSurface,
+                    contentColor = if (isError) colors.onErrorContainer else colors.inverseOnSurface,
+                    shape = RoundedCornerShape(16.dp)
+                )
+            }
+        },
+        topBar = {
+            VaultTopBar(
+                tab = tab,
+                searchOpen = searchOpen,
+                searchQuery = searchQuery,
+                favoritesOnly = favoritesOnly,
+                onToggleSearch = {
+                    if (searchOpen) {
+                        searchOpen = false
+                        searchQuery = ""
+                    } else {
+                        searchOpen = true
+                    }
+                },
+                onSearchQueryChange = { searchQuery = it },
+                onToggleFavorites = { favoritesOnly = !favoritesOnly },
+                onOpenSettings = { showSettings = true }
+            )
+        },
+        bottomBar = {
+            VaultBottomBar(
+                tab = tab,
+                cardCount = state.cards.size,
+                docCount = state.documents.size,
+                onSelect = { nextTab ->
+                    if (nextTab != tab) {
+                        tab = nextTab
+                        favoritesOnly = false
+                        searchQuery = ""
+                        searchOpen = false
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            val fabLabel = if (tab == 0) "Add card" else "Import"
+            val fabDescription = if (tab == 0) "Add card" else "Import document"
+            ExtendedFloatingActionButton(
+                onClick = { if (!state.busy) launchPrimaryAction() },
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.semantics { contentDescription = fabDescription },
+                icon = {
+                    Icon(
+                        imageVector = if (tab == 0) Icons.Rounded.Add else Icons.Rounded.UploadFile,
+                        contentDescription = null
+                    )
+                },
+                text = { Text(fabLabel) }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            val branch by animateFloatAsState(
+                targetValue = if (tab == 1) -1f else 1f,
+                animationSpec = tween(450),
+                label = "Ribbon branch"
+            )
+            val phase = pager.currentPage + pager.currentPageOffsetFraction
+            Ribbon(
+                phase = phase,
+                activeBranch = branch,
+                left = tab == 1,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter)
+            ) {
+                if (state.busy) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.primary,
+                        trackColor = colors.surfaceContainerHigh
+                    )
+                }
+
+                if (tab == 0 && state.cards.isNotEmpty()) {
+                    CardFilterChips(
+                        favoritesOnly = favoritesOnly,
+                        kindFilter = cardKindFilter,
+                        onSelectAll = {
+                            favoritesOnly = false
+                            cardKindFilter = "ALL"
+                        },
+                        onToggleFavorites = { favoritesOnly = !favoritesOnly },
+                        onToggleKind = { kind ->
+                            cardKindFilter = if (cardKindFilter == kind) "ALL" else kind
+                        }
+                    )
+                } else if (tab == 1 && state.documents.isNotEmpty()) {
+                    DocumentFilterChips(
+                        selectedCategory = docCategoryFilter,
+                        onSelectCategory = { cat ->
+                            docCategoryFilter = if (docCategoryFilter == cat && cat != "ALL") "ALL" else cat
+                        }
+                    )
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    val viewportHeight = maxHeight
+                    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.8f)
+                    val cardWidth = (maxWidth * 0.84f).coerceAtMost(420.dp)
+                    val cardHeight = maxOf(
+                        cardWidth * 0.63f,
+                        (208 * fontScale).dp.coerceAtMost(cardWidth * 0.90f)
+                    )
+                    val documentHeight = maxOf(
+                        cardWidth * 0.58f,
+                        (196 * fontScale).dp.coerceAtMost(cardWidth * 0.90f)
+                    )
+                    val itemHeight = if (tab == 0) cardHeight + 16.dp else documentHeight + 16.dp
+
+                    if (total == 0) {
+                        EmptyVault(
+                            tab = tab,
+                            filtered = hasActiveFilter,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 24.dp),
+                            onAction = {
+                                if (hasActiveFilter) clearFilters() else launchPrimaryAction()
                             }
-                            val cardFace=motion.width(cardWidth)
-                            if(tab==0) {
-                                if(selectedCard!!.kind=="ID") FlippableCard(selectedCard,vm.repository!!,false,false,cardFace.height(cardHeight)) {cardDetails=selectedCard}
-                                else BankCard(selectedCard,cardFace.height(cardHeight)) { cardDetails=selectedCard }
+                        )
+                    } else {
+                        VerticalPager(
+                            state = pager,
+                            pageSize = PageSize.Fixed(itemHeight),
+                            contentPadding = PaddingValues(
+                                vertical = ((viewportHeight - itemHeight) / 2).coerceAtLeast(12.dp)
+                            ),
+                            beyondViewportPageCount = 1,
+                            pageSpacing = 22.dp,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("vault-carousel")
+                                .semantics {
+                                    stateDescription = "${pager.currentPage + 1} of $total"
+                                },
+                            key = { index ->
+                                if (tab == 0) cards.getOrNull(index)?.id ?: "card-placeholder-$index"
+                                else docs.getOrNull(index)?.id ?: "document-placeholder-$index"
                             }
-                            else DocumentTile(selectedDocument!!,vm.repository!!,cardFace.height(documentHeight)) { documentDetails=selectedDocument }
+                        ) { index ->
+                            val selectedCard = if (tab == 0) cards.getOrNull(index) else null
+                            val selectedDoc = if (tab == 1) docs.getOrNull(index) else null
+                            if ((tab == 0 && selectedCard == null) || (tab == 1 && selectedDoc == null)) {
+                                return@VerticalPager
+                            }
+                            val offset = ((pager.currentPage - index) + pager.currentPageOffsetFraction)
+                                .coerceIn(-1f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(itemHeight),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val cardFaceModifier = Modifier
+                                    .graphicsLayer {
+                                        val scale = 1f - offset.absoluteValue * 0.14f
+                                        scaleX = scale
+                                        scaleY = scale
+                                        alpha = 1f - offset.absoluteValue * 0.28f
+                                    }
+                                    .width(cardWidth)
+                                if (tab == 0 && selectedCard != null) {
+                                    if (selectedCard.kind == "ID") {
+                                        FlippableCard(
+                                            card = selectedCard,
+                                            repository = repository,
+                                            back = false,
+                                            revealCvv = false,
+                                            modifier = cardFaceModifier.height(cardHeight)
+                                        ) {
+                                            cardDetailsId = selectedCard.id
+                                        }
+                                    } else {
+                                        BankCard(
+                                            card = selectedCard,
+                                            modifier = cardFaceModifier.height(cardHeight)
+                                        ) {
+                                            cardDetailsId = selectedCard.id
+                                        }
+                                    }
+                                } else if (tab == 1 && selectedDoc != null) {
+                                    DocumentTile(
+                                        doc = selectedDoc,
+                                        repository = repository,
+                                        modifier = cardFaceModifier.height(documentHeight)
+                                    ) {
+                                        documentDetailsId = selectedDoc.id
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                Column(Modifier.align(if(tab==0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal=18.dp),verticalArrangement=Arrangement.spacedBy(22.dp)) {
-                    GlassControl(Icons.Rounded.Add,if(tab==0) "Add card" else "Import document",!state.busy,add)
-                    GlassControl(Icons.Rounded.Remove,if(tab==0) "Delete current card" else "Delete current document",total>0 && !state.busy) {
-                        if(tab==0) deletingCard=cards.getOrNull(pager.currentPage) else deletingDocument=docs.getOrNull(pager.currentPage)
-                    }
-                }
-                if(state.busy) LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=24.dp),color=Purple)
             }
-            BottomTabs(tab) {tab=it;favorites=false}
         }
     }
-    if(addingCard || editor!=null) CardEditor(editor,vm.repository!!,{addingCard=false;editorId=null},state.busy,state.error) {card,front,back -> vm.saveCard(card,front,back) {addingCard=false;editorId=null}}
-    cardDetails?.let { card ->
-        val current=state.cards.find {it.id==card.id} ?: card
-        CardDetails(current,vm.repository!!,{cardDetails=null},{editorId=current.id;cardDetails=null},{vm.save(current.copy(favorite=!current.favorite))},{deletingCard=current;cardDetails=null})
+
+    val editingCard = editingCardId?.let { id -> state.cards.find { it.id == id } }
+    if (creatingCard || editingCard != null) {
+        CardEditor(
+            card = editingCard,
+            repository = repository,
+            onClose = {
+                creatingCard = false
+                editingCardId = null
+            },
+            busy = state.busy,
+            saveError = state.formError,
+            onClearSaveError = vm::clearFormError,
+            onLaunchPicker = onSuppressLock,
+            onSave = { card, front, back ->
+                vm.saveCard(card, front, back) {
+                    creatingCard = false
+                    editingCardId = null
+                }
+            }
+        )
     }
-    pendingImport?.let { uri -> ImportDialog(onDismissImport) { cat -> vm.import(uri,cat);onDismissImport() } }
-    documentDetails?.let { doc ->
-        val current=state.documents.find {it.id==doc.id} ?: doc
-        DocumentViewer(current,vm.repository!!,{documentDetails=null},{editingDocument=current;documentDetails=null},{vm.save(current.copy(favorite=!current.favorite))},{deletingDocument=current;documentDetails=null})
+
+    cardDetailsId?.let { id ->
+        state.cards.find { it.id == id }?.let { current ->
+            CardDetails(
+                card = current,
+                repository = repository,
+                onClose = { cardDetailsId = null },
+                onEdit = {
+                    editingCardId = current.id
+                    cardDetailsId = null
+                },
+                onFavorite = { vm.toggleFavorite(current) },
+                onDelete = {
+                    deletingCardId = current.id
+                    cardDetailsId = null
+                }
+            )
+        }
     }
-    editingDocument?.let { doc -> DocumentEditor(doc,{editingDocument=null},state.busy) {vm.save(it) {editingDocument=null}} }
-    deletingCard?.let { card -> DeleteDialog(card.title,{deletingCard=null}) {vm.delete(card);deletingCard=null} }
-    deletingDocument?.let { doc -> DeleteDialog(doc.title,{deletingDocument=null}) {vm.delete(doc);deletingDocument=null} }
+
+    pendingImport?.let { uri ->
+        val displayName = remember(uri) { vm.resolveDisplayName(uri) }
+        ImportDialog(
+            fileName = displayName,
+            onClose = onDismissImport,
+            onImport = { category ->
+                vm.import(uri, category)
+                onDismissImport()
+            }
+        )
+    }
+
+    documentDetailsId?.let { id ->
+        state.documents.find { it.id == id }?.let { current ->
+            DocumentViewer(
+                doc = current,
+                repository = repository,
+                onClose = { documentDetailsId = null },
+                onEdit = {
+                    editingDocumentId = current.id
+                    documentDetailsId = null
+                },
+                onFavorite = { vm.toggleFavorite(current) },
+                onDelete = {
+                    deletingDocumentId = current.id
+                    documentDetailsId = null
+                },
+                onBeforeShare = onSuppressLock,
+                onShareLaunchFailed = onClearSuppressLock
+            )
+        }
+    }
+
+    editingDocumentId?.let { id ->
+        state.documents.find { it.id == id }?.let { current ->
+            DocumentEditor(
+                doc = current,
+                onClose = { editingDocumentId = null },
+                busy = state.busy,
+                saveError = state.formError,
+                onClearSaveError = vm::clearFormError,
+                onSave = { updated ->
+                    vm.save(updated) { editingDocumentId = null }
+                }
+            )
+        }
+    }
+
+    deletingCardId?.let { id ->
+        state.cards.find { it.id == id }?.let { card ->
+            DeleteDialog(
+                title = card.title,
+                onClose = { deletingCardId = null },
+                onDelete = {
+                    vm.delete(card)
+                    deletingCardId = null
+                }
+            )
+        }
+    }
+
+    deletingDocumentId?.let { id ->
+        state.documents.find { it.id == id }?.let { doc ->
+            DeleteDialog(
+                title = doc.title,
+                onClose = { deletingDocumentId = null },
+                onDelete = {
+                    vm.delete(doc)
+                    deletingDocumentId = null
+                }
+            )
+        }
+    }
+
+    if (showSettings) {
+        SettingsSheet(
+            prefs = prefs,
+            activity = activity,
+            bytes = state.storedBytes,
+            cards = state.cards.size,
+            documents = state.documents.size,
+            onBeforeAuth = onSuppressLock,
+            onAfterAuth = onClearSuppressLock,
+            onAuthenticated = onAuthenticated,
+            onClose = { showSettings = false }
+        )
+    }
 }
 
 @Composable
-fun Ribbon(phase: Float,activeBranch: Float,left: Boolean,modifier: Modifier) {
-    Canvas(modifier) {
-        // Both ribbon branches and the carousel use the same normalized path.
-        listOf(-1f,1f).forEach {branch ->
-            val path=Path()
-            val leftWidth=size.width*if(branch<0) .24f else .025f
-            val rightWidth=size.width*if(branch>0) .24f else .025f
-            for(i in 0..80) {
-                val t=i/80f
-                val center=curveCenter(t,phase,branch)
-                val x=(if(left) 1f-center else center)*size.width-(if(left) rightWidth else leftWidth)
-                if(i==0) path.moveTo(x,t*size.height) else path.lineTo(x,t*size.height)
+private fun VaultTopBar(
+    tab: Int,
+    searchOpen: Boolean,
+    searchQuery: String,
+    favoritesOnly: Boolean,
+    onToggleSearch: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleFavorites: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = colors.background.copy(alpha = 0.94f),
+        contentColor = colors.onBackground
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "My Purse",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.secondaryContainer
+                    ) {
+                        Text(
+                            text = "Offline Vault",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                ToolIcon(
+                    icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                    label = if (searchOpen) "Close search" else "Search vault",
+                    selected = searchOpen,
+                    onClick = onToggleSearch
+                )
+
+                IconButton(
+                    onClick = onToggleFavorites,
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = if (favoritesOnly) colors.primaryContainer else colors.surface.copy(alpha = 0f),
+                        contentColor = if (favoritesOnly) colors.onPrimaryContainer else colors.onSurfaceVariant
+                    ),
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics { selected = favoritesOnly }
+                ) {
+                    Icon(
+                        imageVector = if (favoritesOnly) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = "Filter favorites",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                ToolIcon(
+                    icon = Icons.Rounded.Settings,
+                    label = "Settings",
+                    onClick = onOpenSettings
+                )
             }
-            for(i in 80 downTo 0) {
-                val t=i/80f
-                val center=curveCenter(t,phase,branch)
-                path.lineTo((if(left) 1f-center else center)*size.width+(if(left) leftWidth else rightWidth),t*size.height)
+
+            AnimatedVisibility(visible = searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = {
+                        Text(if (tab == 0) "Search cards by title, bank, or holder" else "Search documents by title or category")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = "Clear search"
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardFilterChips(
+    favoritesOnly: Boolean,
+    kindFilter: String,
+    onSelectAll: () -> Unit,
+    onToggleFavorites: () -> Unit,
+    onToggleKind: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = !favoritesOnly && kindFilter == "ALL",
+            onClick = onSelectAll,
+            label = { Text("All") }
+        )
+        FilterChip(
+            selected = favoritesOnly,
+            onClick = onToggleFavorites,
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            label = { Text("Favorites") }
+        )
+        FilterChip(
+            selected = kindFilter == "BANK",
+            onClick = { onToggleKind("BANK") },
+            label = { Text("Bank") }
+        )
+        FilterChip(
+            selected = kindFilter == "ID",
+            onClick = { onToggleKind("ID") },
+            label = { Text("ID") }
+        )
+    }
+}
+
+@Composable
+private fun DocumentFilterChips(
+    selectedCategory: String,
+    onSelectCategory: (String) -> Unit
+) {
+    val categories = listOf("ALL" to "All", "Personal" to "Personal", "Identity" to "Identity", "Certificates" to "Certificates", "Other" to "Other")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        categories.forEach { (value, label) ->
+            FilterChip(
+                selected = selectedCategory == value,
+                onClick = { onSelectCategory(value) },
+                label = { Text(label) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun VaultBottomBar(
+    tab: Int,
+    cardCount: Int,
+    docCount: Int,
+    onSelect: (Int) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    NavigationBar(
+        containerColor = colors.surfaceContainerLow,
+        tonalElevation = 2.dp
+    ) {
+        val items = listOf(
+            Triple("Cards", Icons.Rounded.CreditCard, cardCount),
+            Triple("Documents", Icons.Rounded.Folder, docCount)
+        )
+        items.forEachIndexed { index, (label, icon, count) ->
+            NavigationBarItem(
+                selected = tab == index,
+                onClick = { onSelect(index) },
+                icon = {
+                    BadgedBox(
+                        badge = {
+                            if (count > 0) {
+                                Badge {
+                                    Text(
+                                        text = if (count > 99) "99+" else count.toString(),
+                                        style = MaterialTheme.typography.labelSmall.tabular()
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(imageVector = icon, contentDescription = null)
+                    }
+                },
+                label = { Text(label, maxLines = 1) }
+            )
+        }
+    }
+}
+
+@Composable
+fun Ribbon(phase: Float, activeBranch: Float, left: Boolean, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val startTint = colors.primary
+    val midTint = colors.secondary
+    Canvas(modifier) {
+        listOf(-1f, 1f).forEach { branch ->
+            val path = Path()
+            val leftWidth = size.width * if (branch < 0) 0.24f else 0.025f
+            val rightWidth = size.width * if (branch > 0) 0.24f else 0.025f
+            for (i in 0..80) {
+                val t = i / 80f
+                val center = curveCenter(t, phase, branch)
+                val x = (if (left) 1f - center else center) * size.width - (if (left) rightWidth else leftWidth)
+                if (i == 0) path.moveTo(x, t * size.height) else path.lineTo(x, t * size.height)
+            }
+            for (i in 80 downTo 0) {
+                val t = i / 80f
+                val center = curveCenter(t, phase, branch)
+                path.lineTo(
+                    (if (left) 1f - center else center) * size.width + (if (left) leftWidth else rightWidth),
+                    t * size.height
+                )
             }
             path.close()
-            val opacity=.25f+.22f*(1f-(branch-activeBranch).absoluteValue/2f)
-            drawPath(path,Brush.verticalGradient(colorStops=arrayOf(
-                0f to Color(0xFFC8CEFC).copy(alpha=0f),
-                .14f to Color(0xFFC8CEFC).copy(alpha=opacity*.72f),
-                .50f to Color(0xFFAABBF3).copy(alpha=opacity),
-                .86f to Color(0xFFD8D1FC).copy(alpha=opacity*.72f),
-                1f to Color(0xFFD8D1FC).copy(alpha=0f)
-            )))
+            val opacity = 0.08f + 0.08f * (1f - (branch - activeBranch).absoluteValue / 2f)
+            drawPath(
+                path = path,
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to startTint.copy(alpha = 0f),
+                        0.16f to startTint.copy(alpha = opacity * 0.75f),
+                        0.50f to midTint.copy(alpha = opacity),
+                        0.84f to startTint.copy(alpha = opacity * 0.75f),
+                        1f to startTint.copy(alpha = 0f)
+                    )
+                )
+            )
         }
     }
 }
 
-internal fun curveCenter(t: Float,phase: Float,branch: Float): Float {
-    val split=sin(PI.toFloat()*t)
-    return .95f-.45f*split+.02f*sin(phase*.2f)*split+branch*.065f*split*split
-}
-
-@Composable
-fun ToolIcon(icon: ImageVector,label: String,selected: Boolean=false,onClick: ()->Unit) {
-    IconButton(onClick,modifier=Modifier.size(44.dp)) { Icon(icon,label,tint=if(selected) Purple else Ink.copy(alpha=.65f),modifier=Modifier.size(22.dp)) }
-}
-
-@Composable
-fun GlassControl(icon: ImageVector,label: String,enabled: Boolean=true,onClick: ()->Unit) {
-    Surface(onClick=onClick,enabled=enabled,shape=CircleShape,color=Color(0xFF171A2C),shadowElevation=8.dp,
-        modifier=Modifier.size(42.dp)) {
-        Box(contentAlignment=Alignment.Center) { Icon(icon,label,tint=Purple.copy(alpha=if(enabled) 1f else .35f),modifier=Modifier.size(25.dp)) }
-    }
-}
-
-@Composable
-fun BottomTabs(tab: Int,onSelect: (Int)->Unit) {
-    Surface(shape=RoundedCornerShape(40.dp),color=Color.White,shadowElevation=4.dp,
-        modifier=Modifier.padding(horizontal=18.dp).fillMaxWidth().height(105.dp),border=BorderStroke(1.dp,Color.White)) {
-        Row(Modifier.fillMaxSize().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            listOf("Cards","Documents").forEachIndexed { i,label ->
-                Surface(onClick={onSelect(i)},shape=RoundedCornerShape(35.dp),color=if(i==tab) Color(0xFFF5F2FF) else Color.Transparent,
-                    modifier=Modifier.weight(1f).fillMaxHeight()) {
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                        if(i==0) Box(Modifier.size(57.dp,36.dp).clip(RoundedCornerShape(6.dp)).background(Brush.linearGradient(palettes[2]))) {
-                            Box(Modifier.padding(7.dp).size(11.dp,9.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFFFDD68)))
-                        } else Icon(Icons.Rounded.Folder,"Documents folder",tint=Color(0xFFF4BD26),modifier=Modifier.size(36.dp))
-                        Text(label,fontSize=12.sp,color=if(i==tab) Purple else Ink,maxLines=1)
-                        Box(Modifier.padding(top=3.dp).size(44.dp,3.dp).clip(CircleShape).background(if(i==tab) Purple else Color.Transparent))
-                    }
-                }
-                if(i==0) VerticalDivider(Modifier.height(42.dp).padding(horizontal=1.dp),color=Ink.copy(alpha=.14f))
-            }
-        }
-    }
-}
-
-@Composable
-fun EmptyVault(tab: Int,filtered: Boolean,modifier: Modifier,onAdd: ()->Unit) {
-    val shape=RoundedCornerShape(25.dp)
-    Box(modifier.aspectRatio(if(tab==0) 1.6f else .85f).clip(shape).background(Color.White.copy(alpha=.56f))
-        .border(1.5.dp,Color.White,shape).clickable(onClick=onAdd).padding(24.dp),contentAlignment=Alignment.Center) {
-        Column(horizontalAlignment=Alignment.CenterHorizontally) {
-            Icon(if(tab==0) Icons.Rounded.CreditCard else Icons.Rounded.Description,null,tint=Purple.copy(alpha=.45f),modifier=Modifier.size(50.dp))
-            Text(if(filtered) "No matches" else if(tab==0) "No cards yet" else "No documents yet",color=Ink.copy(alpha=.7f),fontSize=16.sp,modifier=Modifier.padding(top=12.dp))
-        }
-    }
-}
-
-@Composable
-fun BankCard(card: VaultCard,modifier: Modifier=Modifier,onClick: ()->Unit={}) {
-    val colors=palettes[card.color.coerceIn(0,2)]
-    val shape=RoundedCornerShape(25.dp)
-    Box(modifier.clip(shape).background(Brush.linearGradient(colors)).border(1.dp,Color.White.copy(alpha=.8f),shape)
-        .clickable(onClick=onClick).semantics {contentDescription="Card ${card.title}, ${card.bank}"}) {
-        Canvas(Modifier.matchParentSize()) {
-            val p=Path().apply {moveTo(size.width*.12f,0f);cubicTo(size.width*.6f,size.height*.5f,size.width*.7f,size.height*.65f,size.width*.75f,size.height);lineTo(size.width,size.height);lineTo(size.width,0f);close()}
-            drawPath(p,Color.White.copy(alpha=.16f));drawLine(Color.White.copy(alpha=.7f),Offset(size.width*.12f,0f),Offset(size.width,size.height*.8f),1.dp.toPx())
-        }
-        Column(Modifier.fillMaxSize().padding(22.dp),verticalArrangement=Arrangement.SpaceBetween) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text(card.bank,fontSize=21.sp,color=Color.White,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                if(card.favorite) Icon(Icons.Rounded.Star,null,tint=Color.White,modifier=Modifier.size(17.dp))
-                Box(Modifier.padding(start=8.dp).size(32.dp,22.dp)) {
-                    Box(Modifier.size(21.dp).clip(CircleShape).background(Color.White.copy(alpha=.92f)))
-                    Box(Modifier.padding(start=12.dp).size(21.dp).clip(CircleShape).background(Color.White.copy(alpha=.65f)))
-                }
-            }
-            Box(Modifier.size(39.dp,30.dp).clip(RoundedCornerShape(6.dp)).background(Brush.linearGradient(listOf(Color(0xFFFFF0A1),Color(0xFFE3B84E))))) {
-                Canvas(Modifier.matchParentSize()) {drawLine(Color(0xFFB89442),Offset(size.width*.35f,0f),Offset(size.width*.35f,size.height),1.dp.toPx());drawLine(Color(0xFFB89442),Offset(0f,size.height*.5f),Offset(size.width,size.height*.5f),1.dp.toPx())}
-            }
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("••••  ••••  ••••",color=Color.White,fontSize=19.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                Text(card.number.takeLast(4).ifEmpty {"••••"},color=Color.White,fontSize=19.sp,modifier=Modifier.padding(start=10.dp))
-            }
-            Row {
-                Column(Modifier.weight(1f)) {Text("Card Holder Name",color=Color.White.copy(alpha=.8f),fontSize=9.sp);Text(card.holder,color=Color.White,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
-                Column {Text("Expiry Date",color=Color.White.copy(alpha=.8f),fontSize=9.sp);Text(card.expiry.ifEmpty {"--/--"},color=Color.White,fontSize=13.sp)}
-            }
-        }
-    }
-}
-
-@Composable
-fun DocumentTile(doc: VaultDocument,repository: VaultRepository,modifier: Modifier,onClick: ()->Unit) {
-    val preview by produceState<Result<android.graphics.Bitmap>?>(null,doc.id) {value=runCatching {repository.thumbnail(doc)}}
-    val bitmap=preview?.getOrNull()
-    val colors=when(doc.category) {"Identity"->palettes[1];"Certificates"->palettes[2];else->palettes[0]}
-    val shape=RoundedCornerShape(23.dp)
-    Box(modifier.clip(shape).background(Brush.linearGradient(colors)).border(1.dp,Color.White,shape)
-        .clickable(onClick=onClick).semantics {contentDescription="Document ${doc.title}"}) {
-        if(bitmap!=null) Image(bitmap.asImageBitmap(),"Preview ${doc.title}",Modifier.fillMaxSize().graphicsLayer {alpha=.37f},contentScale=androidx.compose.ui.layout.ContentScale.Crop)
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(colors.map {it.copy(alpha=.64f)})))
-        Text(doc.title,fontSize=22.sp,color=Color(0xFF651B54),maxLines=2,overflow=TextOverflow.Ellipsis,
-            modifier=Modifier.align(Alignment.Center).padding(18.dp),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-    }
+internal fun curveCenter(t: Float, phase: Float, branch: Float): Float {
+    val split = sin(PI.toFloat() * t)
+    return 0.95f - 0.45f * split + 0.02f * sin(phase * 0.2f) * split + branch * 0.065f * split * split
 }

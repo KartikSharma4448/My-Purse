@@ -1,8 +1,8 @@
-# My Purse
-
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/purse_logo.png" alt="My Purse wallet" width="160" />
+  <img src="docs/play-store-assets/my-purse-repository-banner-1280x640.png" alt="My Purse, an encrypted on-device vault for cards and documents" width="100%" />
 </p>
+
+# My Purse
 
 My Purse is a native Android card and document organizer built with Kotlin and Jetpack Compose. It keeps vault data on the device, with no account, cloud sync, advertising, analytics, or Internet permission.
 
@@ -10,7 +10,8 @@ The app opens with a bundled startup video and a minimal Cards / Documents dashb
 
 ## Included
 
-- Bundled `loading-animation.mp4` intro on a fresh launch; skip, completion, error and timeout handling.
+- First-launch consent explaining that chosen card details and files stay in the encrypted on-device vault; consent is saved locally, with a decline-and-exit option.
+- Branded, full-screen `loading-animation.mp4` intro that plays automatically and advances on completion, playback error or startup timeout.
 - Cards and Documents canvases with floating add / remove controls and two-tab navigation.
 - Bank cards with RuPay/Visa/Mastercard type, bank, holder, number, valid-upto date and optional masked CVV on the back; copy individual fields and flip the card.
 - ID cards with encrypted front/back image uploads, animated flip and image copy. Existing version-one cards migrate without resetting the vault.
@@ -75,7 +76,7 @@ docs/                   Release, privacy, and verification notes
 
 ## Current Limitations
 
-App-lock and settings components exist, but their entry point is currently disconnected from the minimal dashboard. Root / malware detection is not implemented. Portable encrypted backup / restore is not part of this version. Uninstalling the app or clearing its data deletes the vault; keep originals of irreplaceable documents.
+An optional device-authentication app lock is available in Settings. Root / malware detection and portable encrypted backup / restore are not implemented. Uninstalling the app or clearing its data deletes the vault; keep originals of irreplaceable documents.
 
 Encryption at rest does not guarantee protection on a compromised or unlocked device. Copying and sharing intentionally make selected data available outside the vault. Emulator coverage does not guarantee behavior across all devices; test changes on real hardware as well.
 

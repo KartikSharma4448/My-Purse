@@ -6,7 +6,7 @@ This project builds a native Android application. Building it does not publish i
 
 1. Confirm you own the final application ID. The current ID is `com.mypurse.vault`; change it in `app/build.gradle.kts` before publishing if needed. It cannot be changed for an existing Play app.
 2. Create/retain your upload keystore and keep it outside source control. Copy `keystore.properties.example` to `keystore.properties`, supply your key details, and build `bundleRelease`. Enable Play App Signing in your Console. Do not distribute keystore passwords.
-3. Review `PRIVACY_POLICY.md`. The public policy is hosted at `https://thekartiksharma.in/my-purse/privacy.html`; verify the live page before entering it in Play Console. The same full policy is bundled in `startup-assets/privacy-policy.txt` and is accessible offline from Add Card and Import Document. Keep the web page, document and bundled text consistent when changing data practices.
+3. Review `PRIVACY_POLICY.md`. The public policy is hosted at `https://thekartiksharma.in/my-purse/privacy.html`; publish the current policy to that site and verify the live page before entering it in Play Console. The same full policy is bundled in `startup-assets/privacy-policy.txt` and is accessible offline from Add Card and Import Document. Keep the web page, document and bundled text consistent when changing data practices.
 4. Upload the signed AAB to an internal testing track. Complete Data safety, content rating, target audience, app access (no login required), ads declaration (no ads), support contact, country availability and store listing.
 5. If your personal developer account falls under Google's new-account testing rules, complete the required closed test and apply for production access. As checked on 2026-10-06, this requires at least 12 continuously opted-in testers for 14 days for applicable accounts.
 6. Test an actual older Android phone, a modern ARM64 device, tablet/foldable layouts, large fonts, low storage, background lock, process death and device biometrics. Test startup playback on real hardware. Do not infer universal device support from a single emulator.
@@ -33,7 +33,7 @@ Add bank-card reference details or ID-card front/back images. Flip cards, copy c
 
 No signup. No cloud sync. No advertising. Card details and imported documents are encrypted locally.
 
-Review this draft against the version you publish. The minimal dashboard currently has no entry to the settings / app-lock components.
+Review this draft against the version you publish. The dashboard includes Settings with optional biometric / device app lock; users must configure device authentication in Android before enabling the lock.
 
 My Purse is an organizer, not a payment app. It does not make payments or add payment cards to NFC wallets. Uninstalling the app or clearing its data deletes your vault. Keep original copies of important documents.
 

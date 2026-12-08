@@ -59,6 +59,20 @@ object CardValidation {
         expiry.isNotBlank() && !Regex("(0[1-9]|1[0-2])/[0-9]{2}").matches(expiry) -> "Use MM/YY for expiry."
         else -> null
     }
+
+    fun cvvError(cvv: String, network: String = ""): String? {
+        if (cvv.isEmpty()) return null
+        val threeDigitOnly = network.equals("Visa", ignoreCase = true) ||
+            network.equals("Mastercard", ignoreCase = true) ||
+            network.equals("RuPay", ignoreCase = true)
+        return when {
+            threeDigitOnly && (!cvv.all(Char::isDigit) || cvv.length != 3) ->
+                "Enter a 3-digit CVV, or leave it empty."
+            !threeDigitOnly && (!cvv.all(Char::isDigit) || cvv.length !in 3..4) ->
+                "Enter a 3 or 4-digit CVV, or leave it empty."
+            else -> null
+        }
+    }
 }
 
 fun readableSize(bytes: Long): String = when {

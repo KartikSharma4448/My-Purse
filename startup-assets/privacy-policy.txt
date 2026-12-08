@@ -8,6 +8,10 @@ Public policy: https://thekartiksharma.in/my-purse/privacy.html
 
 My Purse is an offline card and document organizer for Android. It does not require an account.
 
+## First use and your choice
+
+The first time you open My Purse, the app asks whether you agree to store the card details and files you choose in an encrypted vault on your device. Your choice is saved locally in app settings; neither your vault contents nor your choice are sent to the developer. If you decline, the app exits. To stop using the app and remove the vault, clear My Purse app data or uninstall it. This permanently deletes the local vault.
+
 ## Information you store
 
 You may enter card reference details, titles, bank names, card types, holder names, expiry dates, optional CVVs and notes. You may import front/back ID images, PDF documents and other image files. This information is processed and stored on your device in an encrypted vault. The developer does not receive it.
