@@ -53,12 +53,15 @@ import kotlinx.coroutines.launch
 
 private val Context.vaultSettings by preferencesDataStore("settings")
 
+internal fun localVaultConsentAcceptedOrDefault(accepted: Boolean?): Boolean = accepted ?: false
+
 class VaultPreferences(context: Context) {
     private val data = context.applicationContext.vaultSettings
     private val lockKey = booleanPreferencesKey("app_lock")
     private val localVaultConsentKey = booleanPreferencesKey("local_vault_consent_accepted")
     val lockEnabled: Flow<Boolean> = data.data.map { it[lockKey] ?: false }
-    val localVaultConsentAccepted: Flow<Boolean?> = data.data.map { it[localVaultConsentKey] }
+    val localVaultConsentAccepted: Flow<Boolean?> =
+        data.data.map { localVaultConsentAcceptedOrDefault(it[localVaultConsentKey]) }
 
     suspend fun setLock(value: Boolean) {
         data.edit { it[lockKey] = value }
